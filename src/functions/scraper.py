@@ -123,10 +123,18 @@ def _normalized_text(value: str) -> str:
 
 
 _CLOSURE_SENTENCE = re.compile(
-    r"((휴무|미운영)\s*(입니다|합니다)|운영하지\s*(않습니다|않음))\.?$"
+    r"((휴무|미운영)\s*(입니다|합니다)|운영(?:을|를)?\s*하지\s*(않습니다|않음))\.?$"
 )
-_CLOSURE_KEYWORD = re.compile(r"휴무|미운영|운영하지\s*않")
-_PRICE_MARKER = re.compile(r"★[^★]*-\s*\d+(?:\.\d+)?")
+_CLOSURE_KEYWORD = re.compile(r"휴무|미운영|운영(?:을|를)?\s*하지\s*않")
+# Soongguri prices look like "- 6.5 (" regardless of the decoration around the dish.
+_PRICE_MARKER = re.compile(r"-\s*\d{1,2}\.\d\b")
+# The dormitory writes whole-day closures in a non-meal column, e.g. 조식.
+_DORMITORY_DAY_CLOSURE = re.compile(r"식당\s*운영(?:을|를)?\s*하지\s*않")
+_HANGUL = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣ]")
+
+
+def has_price_marker(text: str) -> bool:
+    return _PRICE_MARKER.search(text) is not None
 
 
 def _is_closure(value: str) -> bool:
@@ -134,10 +142,7 @@ def _is_closure(value: str) -> bool:
     return (
         text in _CLOSURE_MARKERS
         or bool(_CLOSURE_SENTENCE.search(text))
-        or (
-            bool(_CLOSURE_KEYWORD.search(text))
-            and _PRICE_MARKER.search(text) is None
-        )
+        or (bool(_CLOSURE_KEYWORD.search(text)) and not has_price_marker(text))
     )
 
 
@@ -340,6 +345,14 @@ def _dormitory_weekend_reopening(
         return None
 
 
+def _dormitory_weekend_closure_without_reopening(soup: BeautifulSoup) -> bool:
+    page_text = _normalized_text(soup.get_text(" ", strip=True))
+    return (
+        _DORMITORY_WEEKEND_CLOSURE.search(page_text) is not None
+        and _DORMITORY_WEEKEND_REOPENING.search(page_text) is None
+    )
+
+
 def _dormitory_announced_closures(
     soup: BeautifulSoup, ordered_dates: Sequence[str]
 ) -> set[str]:
@@ -405,6 +418,24 @@ def parse_dormitory_html(
     meal_indices = {
         slot: headers.index(slot) for slot in ("중식", "석식") if slot in headers
     }
+    notice_indices = [
+        index
+        for index in range(len(headers))
+        if index != date_index and index not in meal_indices.values()
+    ]
+    weekend_closed_without_reopening = _dormitory_weekend_closure_without_reopening(soup)
+
+    def whole_day(date: str, reason_code: str) -> list[MealRecord]:
+        return [
+            MealRecord(
+                date,
+                "DORMITORY",
+                "전체",
+                "",
+                outcome=EXPECTED_EMPTY,
+                reason_code=reason_code,
+            )
+        ]
 
     records_by_date: dict[str, list[MealRecord]] = {
         date: [
@@ -443,6 +474,24 @@ def parse_dormitory_html(
             continue
         if date in closed_weekends or date in announced_closures:
             continue
+        meal_values = [
+            row[index] if index < len(row) else None for index in meal_indices.values()
+        ]
+        if (
+            weekend_closed_without_reopening
+            and datetime.strptime(date, "%Y%m%d").weekday() >= 5
+            and len(meal_values) == 2
+            and not any(value and _HANGUL.search(value) for value in meal_values)
+        ):
+            records_by_date[date] = whole_day(date, "WEEKEND_CLOSED")
+            continue
+        if any(
+            _DORMITORY_DAY_CLOSURE.search(_normalized_text(row[index] or ""))
+            for index in notice_indices
+            if index < len(row)
+        ):
+            records_by_date[date] = whole_day(date, "HOLIDAY")
+            continue
 
         day_records: list[MealRecord] = []
         for slot in ("중식", "석식"):
@@ -473,7 +522,7 @@ def parse_dormitory_html(
                         reason_code="EMPTY_CELL",
                     )
                 )
-            elif any(_is_closure(item) for item in items):
+            elif any(_is_closure(item) for item in items) or _is_closure(" ".join(items)):
                 day_records.append(
                     MealRecord(
                         date,

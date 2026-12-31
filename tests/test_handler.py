@@ -383,3 +383,83 @@ def test_invalid_events_return_400_without_side_effects(event):
 
     assert status == 400 and body["success"] is False
     harness.fetch.assert_not_awaited()
+
+
+def _notice_aware_interpretation(api_key, restaurant, raw_text, source_english=()):
+    if "되세요" in raw_text or "운영을 하지" in raw_text:
+        return {"isMenu": False, "menuNames": [], "mainMenus": []}
+    return {"isMenu": True, **_interpretation(api_key, restaurant, raw_text, source_english)}
+
+
+GREETING = "즐거운 성탄절 되세요~"
+SATURDAY_NOTICE = "방학 기간에는 토요일 운영을 하지 않습니다."
+
+
+@pytest.mark.parametrize(
+    ("restaurant", "corners", "existing", "expected_items"),
+    [
+        ("DODAM", {"중식1": "닭갈비 쌀밥", "중식4": GREETING}, [], [["닭갈비", "쌀밥"]]),
+        (
+            "HAKSIK",
+            {"중식1": "제육볶음 쌀밥", "중식2": GREETING, "중식3": "비빔밥 된장국"},
+            [],
+            [["제육볶음", "쌀밥"], ["비빔밥", "된장국"]],
+        ),
+        (
+            "HAKSIK",
+            {"중식1": "제육볶음 쌀밥", "중식2": GREETING, "중식3": "비빔밥 된장국"},
+            [["제육볶음", "쌀밥"]],
+            [["제육볶음", "쌀밥"], ["비빔밥", "된장국"]],
+        ),
+    ],
+    ids=["dodam-menu-and-notice", "haksik-new-with-notice", "haksik-some-existing-with-notice"],
+)
+def test_notice_corner_is_dropped_from_put_and_covered(restaurant, corners, existing, expected_items):
+    harness = Harness(
+        _records(restaurant, corners),
+        existing=_existing_for({"LUNCH": existing}),
+        interpret=AsyncMock(side_effect=_notice_aware_interpretation),
+    )
+
+    _, body = harness.run(**_schedule(restaurant, final=True))
+
+    for environment in ("dev", "prod"):
+        (put,) = harness.puts(environment)
+        assert [item["menuNames"] for item in put["items"]] == expected_items
+    assert body["missing"] == []
+    (summary,) = harness.slack_texts()
+    assert GREETING not in summary
+    notice_slot = next(slot for slot, text in corners.items() if text == GREETING)
+    assert f"• {notice_slot}:" not in summary
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_slot_of_only_notices_is_not_put_or_alerted(dry_run):
+    corners = {"중식1": SATURDAY_NOTICE, "중식2": GREETING, "중식3": GREETING}
+    harness = Harness(
+        _records("HAKSIK", corners),
+        interpret=AsyncMock(side_effect=_notice_aware_interpretation),
+    )
+
+    _, body = harness.run(**_schedule("HAKSIK", final=True, dry_run=dry_run))
+
+    harness.put.assert_not_awaited()
+    harness.slack.assert_not_awaited()
+    assert body["missing"] == []
+    assert body["planned"] == []
+    assert harness.interpret.await_count == 3
+
+
+def test_notice_next_to_unchanged_existing_menu_does_not_put_again():
+    harness = Harness(
+        _records("DODAM", {"중식1": "닭갈비 쌀밥", "중식4": GREETING}),
+        existing=_existing_for({"LUNCH": [["닭갈비", "쌀밥"]]}),
+        interpret=AsyncMock(side_effect=_notice_aware_interpretation),
+    )
+
+    _, body = harness.run(**_schedule("DODAM", final=True))
+
+    harness.put.assert_not_awaited()
+    harness.slack.assert_not_awaited()
+    assert body["missing"] == []
+    assert harness.interpret.await_count == 1

@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from functions.scraper import (
     ScraperError,
     SourceParseError,
     fetch_meals,
+    has_price_marker,
     parse_dormitory_html,
     parse_menu_html,
     parse_soongguri_html,
@@ -198,6 +200,144 @@ def test_dormitory_holiday_range_notice_marks_each_closed_date_expected_empty():
     assert all(record.reason_code == "HOLIDAY" for record in closed)
 
 
+WINTER_NOTICE = (
+    "*기숙사식당 배식시간 안내*\r\n*조식은 운영되지 않습니다.\r\n"
+    "*주말,방학 운영시간\r\n중식 : 11시20분~13시30분 / 석식 : 17:00~18:20\r\n"
+)
+VACATION_HOURS = ["방학기간 운영시간", "", "중식 : 11:00~13:30", "석식 : 17:00~18:20"]
+WEEKEND_NOTICE = ["동계방학기간", "주말에는", "식당 운영을", "하지 않습니다."]
+LUNCH = ["얼큰김치찌개", "쌀밥", "제육불고기", "깍두기"]
+DINNER = ["멸치칼국수", "쌀밥", "꼬마돈까스", "배추김치"]
+
+
+def _real_dormitory_cell(lines):
+    return "\r\n\t\t  " + "<br />\r\n".join(lines) + "\t\t  "
+
+
+def _real_dormitory_html(rows, notice=WINTER_NOTICE):
+    body = "".join(
+        "<tr>\r\n<th>\r\n\t\t  "
+        f"<a href=\"javascript:viewContent('{date}');\">{label}</a>\r\n\t\t  </th>\r\n"
+        + "".join(
+            f"<td>{_real_dormitory_cell(lines)}</td>\r\n"
+            for lines in (breakfast, lunch, dinner, [])
+        )
+        + "</tr>\r\n"
+        for date, label, breakfast, lunch, dinner in rows
+    )
+    return (
+        f"<br>\t  {notice}\r\n"
+        '<table class="boxstyle02"><thead><tr height=25>\r\n'
+        '<th class="date">날짜</th><th class="mor">조식</th>'
+        '<th class="lunch">중식</th><th class="lunch"> 석식 </th>'
+        '<th class="dinner">중.석식</th></tr></thead>\r\n'
+        f"<tbody>{body}</tbody></table>"
+    )
+
+
+def _row(date, breakfast, lunch, dinner):
+    weekday = "월화수목금토일"[datetime.strptime(date, "%Y-%m-%d").weekday()]
+    return (date, f"{date} ({weekday})", breakfast, lunch, dinner)
+
+
+def _outcomes(records):
+    return [
+        (record.date, record.source_slot, record.outcome, record.reason_code)
+        for record in records
+    ]
+
+
+def test_dormitory_winter_week_with_christmas_notices():
+    html = _real_dormitory_html(
+        [
+            _row("2026-12-21", VACATION_HOURS, LUNCH, DINNER),
+            _row("2026-12-22", ["미운영"], LUNCH, DINNER),
+            _row("2026-12-24", ["미운영"], LUNCH, ["24일(화요일)", "석식은 운영하지", "않습니다.", ""]),
+            _row("2026-12-25", ["25일 (성탄절)", "크리스마스는", "식당 운영을", "하지 않습니다.", "", ""], ["."], ["."]),
+            _row("2026-12-26", WEEKEND_NOTICE, ["."], ["."]),
+            _row("2026-12-27", [""], [""], [""]),
+        ]
+    )
+    dates = ["20261221", "20261222", "20261224", "20261225", "20261226", "20261227"]
+
+    records = parse_dormitory_html(html, dates)
+
+    assert _outcomes(records) == [
+        ("20261221", "중식", SUCCESS, "SOURCE_AVAILABLE"),
+        ("20261221", "석식", SUCCESS, "SOURCE_AVAILABLE"),
+        ("20261222", "중식", SUCCESS, "SOURCE_AVAILABLE"),
+        ("20261222", "석식", SUCCESS, "SOURCE_AVAILABLE"),
+        ("20261224", "중식", SUCCESS, "SOURCE_AVAILABLE"),
+        ("20261224", "석식", EXPECTED_EMPTY, "CLOSED_MARKER"),
+        ("20261225", "전체", EXPECTED_EMPTY, "HOLIDAY"),
+        ("20261226", "전체", EXPECTED_EMPTY, "WEEKEND_CLOSED"),
+        ("20261227", "전체", EXPECTED_EMPTY, "WEEKEND_CLOSED"),
+    ]
+    assert records[0].raw_text == " ".join(LUNCH)
+    assert records[1].raw_text == " ".join(DINNER)
+
+
+def test_dormitory_new_year_week_greeting_is_not_a_menu():
+    html = _real_dormitory_html(
+        [
+            _row("2026-12-28", VACATION_HOURS, LUNCH, DINNER),
+            _row("2026-12-31", ["미운영"], LUNCH, ["31일(목요일)", "석식은 운영하지", "않습니다.", ""]),
+            _row("2027-01-01", ["1월1일 (신정)에는", "식당 운영을", "하지 않습니다.", ""], ["새해 ", "福(복)", "많이 받으세요.", ""], ["."]),
+            _row("2027-01-02", WEEKEND_NOTICE + ["", ""], ["."], ["."]),
+            _row("2027-01-03", [""], [""], [""]),
+        ]
+    )
+    dates = ["20261228", "20261231", "20270101", "20270102", "20270103"]
+
+    records = parse_dormitory_html(html, dates)
+
+    assert _outcomes(records) == [
+        ("20261228", "중식", SUCCESS, "SOURCE_AVAILABLE"),
+        ("20261228", "석식", SUCCESS, "SOURCE_AVAILABLE"),
+        ("20261231", "중식", SUCCESS, "SOURCE_AVAILABLE"),
+        ("20261231", "석식", EXPECTED_EMPTY, "CLOSED_MARKER"),
+        ("20270101", "전체", EXPECTED_EMPTY, "HOLIDAY"),
+        ("20270102", "전체", EXPECTED_EMPTY, "WEEKEND_CLOSED"),
+        ("20270103", "전체", EXPECTED_EMPTY, "WEEKEND_CLOSED"),
+    ]
+    assert all("받으세요" not in record.raw_text for record in records)
+
+
+def test_dormitory_empty_weekday_stays_ambiguous_during_weekend_closure():
+    html = _real_dormitory_html(
+        [
+            _row("2026-12-26", WEEKEND_NOTICE, ["."], ["."]),
+            _row("2026-12-28", ["미운영"], [""], ["."]),
+        ]
+    )
+
+    records = parse_dormitory_html(html, ["20261226", "20261228"])
+
+    assert _outcomes(records) == [
+        ("20261226", "전체", EXPECTED_EMPTY, "WEEKEND_CLOSED"),
+        ("20261228", "중식", AMBIGUOUS_EMPTY, "EMPTY_CELL"),
+        ("20261228", "석식", AMBIGUOUS_EMPTY, "EMPTY_CELL"),
+    ]
+
+
+def test_dormitory_weekend_with_menus_stays_menu_during_weekend_closure():
+    html = _real_dormitory_html([_row("2027-01-09", [""], LUNCH, DINNER)])
+
+    records = parse_dormitory_html(html, ["20270109"])
+
+    assert _outcomes(records) == [
+        ("20270109", "중식", SUCCESS, "SOURCE_AVAILABLE"),
+        ("20270109", "석식", SUCCESS, "SOURCE_AVAILABLE"),
+    ]
+
+
+def test_dormitory_empty_weekend_without_closure_notice_stays_ambiguous():
+    html = _real_dormitory_html([_row("2027-01-03", [""], [""], [""])], notice="")
+
+    records = parse_dormitory_html(html, ["20270103"])
+
+    assert [record.outcome for record in records] == [AMBIGUOUS_EMPTY, AMBIGUOUS_EMPTY]
+
 
 def test_soongguri_holiday_and_slot_empty_outcomes_are_explicit():
     with pytest.raises(HolidayError) as raised:
@@ -253,6 +393,56 @@ def test_soongguri_operating_denial_sentence_is_expected_empty(notice):
 
     assert records[0].outcome == EXPECTED_EMPTY
     assert records[0].reason_code == "CLOSED_MARKER"
+
+
+def test_soongguri_saturday_vacation_notice_is_expected_empty():
+    notice = "방학 기간에는 토요일 운영을 하지 않습니다. 건강하고 보람찬 방학 보내세요!"
+    records = parse_soongguri_html(
+        "<table>"
+        f'<tr><td class="menu_nm">중식1</td><td>{notice}</td></tr>'
+        "</table>",
+        "20270102",
+        "DODAM",
+    )
+
+    assert records[0].outcome == EXPECTED_EMPTY
+    assert records[0].reason_code == "CLOSED_MARKER"
+
+
+@pytest.mark.parametrize(
+    "menu",
+    [
+        "Serve Kitchen [대면코너] ❥･• 소고기버섯불고기 ❥･• 빨간두부조림 "
+        "소고기버섯불고기, 빨간두부조림 - 6.5 ( Beef and Mushroom Bulgogi )",
+        "⚝ 소고기샤브쌀국수 ⚝ Beef Shabu Pho - 6.5 ( Beef Shabu Pho )",
+    ],
+)
+def test_soongguri_priced_menu_with_new_decorations_is_success(menu):
+    second = "⚝ 돈육김치찌개 ⚝ 쌀밥 - 6.0 ( Pork Kimchi Stew )"
+    records = parse_soongguri_html(
+        "<table>"
+        f'<tr><td class="menu_nm">중식1</td><td>{menu}</td></tr>'
+        f'<tr><td class="menu_nm">중식4</td><td>{second}</td></tr>'
+        "</table>",
+        "20270104",
+        "DODAM",
+    )
+
+    assert [record.outcome for record in records] == [SUCCESS, SUCCESS]
+    assert has_price_marker(menu) and has_price_marker(second)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "방학 기간에는 토요일 운영을 하지 않습니다.",
+        "중식1 즐거운 성탄절 되세요~",
+        "중식 : 11:00~13:30",
+        "2026-12-25 (금)",
+    ],
+)
+def test_has_price_marker_ignores_notices_hours_and_dates(text):
+    assert has_price_marker(text) is False
 
 
 def test_soongguri_menu_with_embedded_closure_words_remains_success():

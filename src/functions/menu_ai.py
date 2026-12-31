@@ -7,6 +7,8 @@ from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionToolParam
 from tenacity import retry, stop_after_attempt, wait_fixed
 
+from functions.scraper import has_price_marker
+
 
 MODEL_ID = "gpt-5.6-luna"
 TOOL_NAME = "extract_main_menus"
@@ -38,6 +40,9 @@ MENU_INTERPRETATION_REASON_CODES = frozenset(
         "INVALID_RAW_SOURCE",
         "PROVIDER_FAILURE",
         "VALIDATION_FAILED",
+        "INVALID_NOTICE",
+        "NOTICE_WITH_PRICE",
+        "MENU_NAME_NOTICE",
     }
 )
 
@@ -53,9 +58,9 @@ MENU_TOOL: ChatCompletionToolParam = {
             "type": "object",
             "additionalProperties": False,
             "properties": {
+                "isMenu": {"type": "boolean"},
                 "menuNames": {
                     "type": "array",
-                    "minItems": 1,
                     "items": {"type": "string", "minLength": 1},
                 },
                 "mainCandidates": {
@@ -71,12 +76,19 @@ MENU_TOOL: ChatCompletionToolParam = {
                     },
                 },
             },
-            "required": ["menuNames", "mainCandidates"],
+            "required": ["isMenu", "menuNames", "mainCandidates"],
         },
     },
 }
 
 SYSTEM_PROMPT = """You interpret Korean university cafeteria menu text.
+First decide isMenu. isMenu=false when the text announces no service, a closure, a holiday or
+season greeting, an operating-hours change, or any message that names no actual dish (e.g.
+"석식은 운영하지 않습니다", "새해 복 많이 받으세요", "즐거운 성탄절 되세요~",
+"방학 기간에는 토요일 운영을 하지 않습니다"); then return empty menuNames and empty
+mainCandidates. isMenu=true only when the text lists concrete dishes; if a text mixes a notice
+and dishes, return only the dishes. Never turn a sentence, greeting, or notice into a menu name.
+When isMenu=true:
 Return only Korean menu dish names in menuNames, preserving each dish name exactly.
 Exclude meal-slot labels such as 중식1, 석식1, and 조식1; all English translations or
 English service labels such as Serve Kitchen; service/corner labels such as [대면코너];
@@ -90,6 +102,9 @@ _HANGUL_RE = re.compile(r"[\u3131-\u318e\uac00-\ud7a3]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _SLOT_LABEL_RE = re.compile(r"^(?:조식|중식|석식)\s*\d*$")
 _BRACKETED_LABEL_RE = re.compile(r"^\s*\[[^\]]+\]\s*$")
+_NOTICE_NAME_RE = re.compile(
+    r"휴무|미운영|운영(?:을|를)?\s*하지\s*않|쉽니다|받으세요|되세요|보내세요"
+)
 
 
 class MenuInterpretationError(ValueError):
@@ -110,6 +125,7 @@ class MainMenu(TypedDict):
 
 
 class MenuInterpretation(TypedDict):
+    isMenu: bool
     menuNames: list[str]
     mainMenus: list[MainMenu]
 
@@ -163,7 +179,23 @@ def validate_tool_arguments(
         raise MenuInterpretationError(
             "tool arguments must be a JSON object", "INVALID_TOOL_ARGUMENTS"
         )
-    _exact_fields(arguments, {"menuNames", "mainCandidates"}, "tool arguments")
+    _exact_fields(arguments, {"isMenu", "menuNames", "mainCandidates"}, "tool arguments")
+
+    is_menu = arguments["isMenu"]
+    if not isinstance(is_menu, bool):
+        raise MenuInterpretationError(
+            "isMenu must be a boolean", "INVALID_TOOL_ARGUMENTS"
+        )
+    if not is_menu:
+        if arguments["menuNames"] != [] or arguments["mainCandidates"] != []:
+            raise MenuInterpretationError(
+                "a notice must have empty menuNames and mainCandidates", "INVALID_NOTICE"
+            )
+        if has_price_marker(raw_source):
+            raise MenuInterpretationError(
+                "a priced source cannot be a notice", "NOTICE_WITH_PRICE"
+            )
+        return {"isMenu": False, "menuNames": [], "mainMenus": []}
 
     raw_menu_names = arguments["menuNames"]
     if (
@@ -192,6 +224,10 @@ def validate_tool_arguments(
             raise MenuInterpretationError(
                 "menuNames must not contain bracketed labels",
                 "MENU_NAME_BRACKETED_LABEL",
+            )
+        if _NOTICE_NAME_RE.search(menu_name):
+            raise MenuInterpretationError(
+                "menuNames must not contain notices or greetings", "MENU_NAME_NOTICE"
             )
 
     raw_candidates = arguments["mainCandidates"]
@@ -252,7 +288,7 @@ def validate_tool_arguments(
             "INVALID_CANDIDATE_COUNT",
         )
 
-    return {"menuNames": menu_names, "mainMenus": main_menus}
+    return {"isMenu": True, "menuNames": menu_names, "mainMenus": main_menus}
 
 
 def parse_tool_response(
