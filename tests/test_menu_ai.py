@@ -30,6 +30,7 @@ def _response(arguments, *, name=menu_ai.TOOL_NAME, call_count=1):
 
 def _valid_dormitory():
     return {
+        "isMenu": True,
         "menuNames": ["김치찌개", "쌀밥", "계란말이"],
         "mainCandidates": [
             {"menuIndex": 0, "nameEn": "Kimchi Stew"},
@@ -46,7 +47,9 @@ def test_tool_schema_is_strict_and_index_based():
     assert function_schema["strict"] is True
     parameters = function_schema["parameters"]
     assert parameters["additionalProperties"] is False
-    assert parameters["required"] == ["menuNames", "mainCandidates"]
+    assert parameters["required"] == ["isMenu", "menuNames", "mainCandidates"]
+    assert parameters["properties"]["isMenu"] == {"type": "boolean"}
+    assert "minItems" not in parameters["properties"]["menuNames"]
     assert "uniqueItems" not in parameters["properties"]["menuNames"]
     candidate = parameters["properties"]["mainCandidates"]["items"]
     assert candidate["additionalProperties"] is False
@@ -60,6 +63,7 @@ def test_dormitory_assembles_name_ko_directly_from_menu_index():
     )
 
     assert result == {
+        "isMenu": True,
         "menuNames": ["김치찌개", "쌀밥", "계란말이"],
         "mainMenus": [
             {"nameKo": "김치찌개", "nameEn": "Kimchi Stew"},
@@ -72,6 +76,7 @@ def test_dormitory_assembles_name_ko_directly_from_menu_index():
 
 def test_duplicate_live_dodam_menu_text_is_rejected():
     arguments = {
+        "isMenu": True,
         "menuNames": ["생고기제육볶음", "생고기제육볶음"],
         "mainCandidates": [
             {"menuIndex": 0, "nameEn": "Stir-fried Pork"},
@@ -101,6 +106,7 @@ def test_duplicate_live_dodam_menu_text_is_rejected():
 )
 def test_live_dodam_non_food_menu_names_are_rejected(contamination, error):
     arguments = {
+        "isMenu": True,
         "menuNames": [contamination],
         "mainCandidates": [{"menuIndex": 0, "nameEn": "Spicy Pork"}],
     }
@@ -114,6 +120,7 @@ def test_live_dodam_non_food_menu_names_are_rejected(contamination, error):
 def test_korean_dish_names_may_contain_digits_parentheses_ampersands_and_spaces():
     menu_names = ["제육볶음 2인분", "돈까스(매운맛)", "김치 & 참치 볶음밥"]
     arguments = {
+        "isMenu": True,
         "menuNames": menu_names,
         "mainCandidates": [
             {"menuIndex": 0, "nameEn": "Pork for Two"},
@@ -133,6 +140,7 @@ def test_korean_dish_names_may_contain_digits_parentheses_ampersands_and_spaces(
 @pytest.mark.parametrize("restaurant", ["HAKSIK", "DODAM", "FACULTY"])
 def test_site_restaurants_accept_only_verbatim_source_english(restaurant):
     arguments = {
+        "isMenu": True,
         "menuNames": ["제육볶음"],
         "mainCandidates": [{"menuIndex": 0, "nameEn": "Spicy Pork"}],
     }
@@ -152,6 +160,7 @@ def test_site_restaurants_accept_only_verbatim_source_english(restaurant):
 
 def test_site_restaurant_rejects_generated_or_altered_english():
     arguments = {
+        "isMenu": True,
         "menuNames": ["제육볶음"],
         "mainCandidates": [{"menuIndex": 0, "nameEn": "Spicy Pork Dish"}],
     }
@@ -179,7 +188,7 @@ def test_dormitory_requires_all_candidates_when_fewer_than_three(
     menu_names, candidates
 ):
     result = menu_ai.validate_tool_arguments(
-        {"menuNames": menu_names, "mainCandidates": candidates},
+        {"isMenu": True, "menuNames": menu_names, "mainCandidates": candidates},
         "DORMITORY",
         "원본에는 영어가 없어도 됨",
     )
@@ -191,55 +200,66 @@ def test_dormitory_requires_all_candidates_when_fewer_than_three(
     "arguments",
     [
         [],
-        {"menuNames": ["밥"], "mainCandidates": [], "extra": 1},
-        {"mainCandidates": []},
-        {"menuNames": ["밥"]},
-        {"menuNames": [], "mainCandidates": []},
-        {"menuNames": [1], "mainCandidates": []},
-        {"menuNames": [" "], "mainCandidates": []},
-        {"menuNames": ["밥"], "mainCandidates": "bad"},
-        {"menuNames": ["밥"], "mainCandidates": ["bad"]},
+        {"isMenu": True, "menuNames": ["밥"], "mainCandidates": [], "extra": 1},
+        {"isMenu": True, "mainCandidates": []},
+        {"isMenu": True, "menuNames": ["밥"]},
+        {"isMenu": True, "menuNames": [], "mainCandidates": []},
+        {"isMenu": True, "menuNames": [1], "mainCandidates": []},
+        {"isMenu": True, "menuNames": [" "], "mainCandidates": []},
+        {"isMenu": True, "menuNames": ["밥"], "mainCandidates": "bad"},
+        {"isMenu": True, "menuNames": ["밥"], "mainCandidates": ["bad"]},
         {
+            "isMenu": True,
             "menuNames": ["밥"],
             "mainCandidates": [{"menuIndex": 0, "nameEn": "Rice", "extra": 1}],
         },
         {
+            "isMenu": True,
             "menuNames": ["밥"],
             "mainCandidates": [{"menuIndex": 0}],
         },
         {
+            "isMenu": True,
             "menuNames": ["밥"],
             "mainCandidates": [{"nameEn": "Rice"}],
         },
         {
+            "isMenu": True,
             "menuNames": ["밥"],
             "mainCandidates": [{"menuIndex": -1, "nameEn": "Rice"}],
         },
         {
+            "isMenu": True,
             "menuNames": ["밥"],
             "mainCandidates": [{"menuIndex": 1, "nameEn": "Rice"}],
         },
         {
+            "isMenu": True,
             "menuNames": ["밥"],
             "mainCandidates": [{"menuIndex": True, "nameEn": "Rice"}],
         },
         {
+            "isMenu": True,
             "menuNames": ["밥"],
             "mainCandidates": [{"menuIndex": 0.0, "nameEn": "Rice"}],
         },
         {
+            "isMenu": True,
             "menuNames": ["밥"],
             "mainCandidates": [{"menuIndex": 0, "nameEn": " "}],
         },
         {
+            "isMenu": True,
             "menuNames": ["밥"],
             "mainCandidates": [{"menuIndex": 0, "nameEn": "쌀밥"}],
         },
         {
+            "isMenu": True,
             "menuNames": ["밥"],
             "mainCandidates": [{"menuIndex": 0, "nameEn": "123"}],
         },
         {
+            "isMenu": True,
             "menuNames": ["밥", "국"],
             "mainCandidates": [
                 {"menuIndex": 0, "nameEn": "Rice"},
@@ -256,8 +276,9 @@ def test_malformed_argument_shapes_fail_deterministically(arguments):
 @pytest.mark.parametrize(
     "arguments",
     [
-        {"menuNames": ["밥"], "mainCandidates": []},
+        {"isMenu": True, "menuNames": ["밥"], "mainCandidates": []},
         {
+            "isMenu": True,
             "menuNames": ["밥", "국", "김치", "계란"],
             "mainCandidates": [
                 {"menuIndex": 0, "nameEn": "Rice"},
@@ -265,6 +286,7 @@ def test_malformed_argument_shapes_fail_deterministically(arguments):
             ],
         },
         {
+            "isMenu": True,
             "menuNames": ["밥", "국", "김치"],
             "mainCandidates": [
                 {"menuIndex": 0, "nameEn": "Rice"},
@@ -283,7 +305,7 @@ def test_dormitory_candidate_count_policy_is_strict(arguments):
 def test_site_restaurants_require_at_least_one_candidate():
     with pytest.raises(menu_ai.MenuInterpretationError, match="at least one"):
         menu_ai.validate_tool_arguments(
-            {"menuNames": ["밥"], "mainCandidates": []},
+            {"isMenu": True, "menuNames": ["밥"], "mainCandidates": []},
             "HAKSIK",
             "밥 Rice",
         )
@@ -420,7 +442,7 @@ async def test_transport_and_validation_failures_share_one_three_call_budget():
         ),
         (
             lambda: menu_ai.validate_tool_arguments(
-                {"menuNames": ["밥", "밥"], "mainCandidates": []},
+                {"isMenu": True, "menuNames": ["밥", "밥"], "mainCandidates": []},
                 "DORMITORY",
                 "밥",
             ),
@@ -441,6 +463,7 @@ async def test_transport_and_validation_failures_share_one_three_call_budget():
         (
             lambda: menu_ai.validate_tool_arguments(
                 {
+                    "isMenu": True,
                     "menuNames": ["밥"],
                     "mainCandidates": [{"menuIndex": 0, "nameEn": "쌀밥"}],
                 },
@@ -474,3 +497,104 @@ async def test_interpret_menu_closes_client():
         await menu_ai.interpret_menu("secret", "DORMITORY", "김치찌개 쌀밥 계란말이")
 
     client.__aexit__.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("restaurant", "raw_source"),
+    [
+        ("DODAM", "중식1 즐거운 성탄절 되세요~"),
+        ("DORMITORY", "24일(화요일) 석식은 운영하지 않습니다."),
+        ("DORMITORY", "새해 福(복) 많이 받으세요."),
+    ],
+)
+def test_notice_returns_empty_interpretation(restaurant, raw_source):
+    result = menu_ai.parse_tool_response(
+        _response({"isMenu": False, "menuNames": [], "mainCandidates": []}),
+        restaurant,
+        raw_source,
+    )
+
+    assert result == {"isMenu": False, "menuNames": [], "mainMenus": []}
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"isMenu": False, "menuNames": ["운영하지 않습니다"], "mainCandidates": []},
+        {
+            "isMenu": False,
+            "menuNames": [],
+            "mainCandidates": [{"menuIndex": 0, "nameEn": "Closed"}],
+        },
+    ],
+)
+def test_notice_with_menu_content_is_rejected(arguments):
+    with pytest.raises(menu_ai.MenuInterpretationError) as raised:
+        menu_ai.validate_tool_arguments(arguments, "DORMITORY", "석식은 운영하지 않습니다.")
+
+    assert raised.value.reason_code == "INVALID_NOTICE"
+
+
+@pytest.mark.parametrize(
+    "raw_source",
+    [
+        "중식1 Serve Kitchen [대면코너] ❥･• 소고기버섯불고기 ❥･• 빨간두부조림 - 6.5 ( Beef )",
+        "중식4 ⚝ 소고기샤브쌀국수 ⚝ Beef Shabu Pho - 6.5 (",
+    ],
+)
+def test_notice_on_priced_source_is_rejected(raw_source):
+    with pytest.raises(menu_ai.MenuInterpretationError) as raised:
+        menu_ai.validate_tool_arguments(
+            {"isMenu": False, "menuNames": [], "mainCandidates": []}, "DODAM", raw_source
+        )
+
+    assert raised.value.reason_code == "NOTICE_WITH_PRICE"
+
+
+@pytest.mark.parametrize(
+    ("menu_name", "name_en"),
+    [
+        ("운영하지 않습니다", "Not in operation"),
+        ("새해 복 많이 받으세요.", "Happy New Year"),
+        ("즐거운 성탄절 되세요~", "Merry Christmas"),
+        ("식당 운영을 하지 않습니다", "Closed"),
+    ],
+)
+def test_menu_names_that_are_notices_are_rejected(menu_name, name_en):
+    arguments = {
+        "isMenu": True,
+        "menuNames": [menu_name],
+        "mainCandidates": [{"menuIndex": 0, "nameEn": name_en}],
+    }
+
+    with pytest.raises(menu_ai.MenuInterpretationError) as raised:
+        menu_ai.validate_tool_arguments(arguments, "DORMITORY", menu_name)
+
+    assert raised.value.reason_code == "MENU_NAME_NOTICE"
+    assert raised.value.reason_code in menu_ai.MENU_INTERPRETATION_REASON_CODES
+
+
+@pytest.mark.parametrize("is_menu", [None, 1, 0, "true", "false"])
+def test_is_menu_must_be_a_boolean(is_menu):
+    arguments = {"isMenu": is_menu, "menuNames": [], "mainCandidates": []}
+
+    with pytest.raises(menu_ai.MenuInterpretationError) as raised:
+        menu_ai.validate_tool_arguments(arguments, "DORMITORY", "밥")
+
+    assert raised.value.reason_code == "INVALID_TOOL_ARGUMENTS"
+
+
+def test_missing_is_menu_is_rejected():
+    with pytest.raises(menu_ai.MenuInterpretationError) as raised:
+        menu_ai.validate_tool_arguments(
+            {"menuNames": ["밥"], "mainCandidates": [{"menuIndex": 0, "nameEn": "Rice"}]},
+            "DORMITORY",
+            "밥",
+        )
+
+    assert raised.value.reason_code == "INVALID_TOOL_ARGUMENTS"
+
+
+def test_system_prompt_decides_is_menu_first():
+    assert menu_ai.SYSTEM_PROMPT.index("isMenu") < menu_ai.SYSTEM_PROMPT.index("menuNames")
+    assert "Never turn a sentence, greeting, or notice into a menu name." in menu_ai.SYSTEM_PROMPT

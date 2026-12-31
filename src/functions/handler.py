@@ -34,6 +34,7 @@ _DATE_PATTERN = re.compile(r"\d{8}")
 _DATE_MODES = frozenset({"current_week", "next_week", "remaining_week"})
 _ENVIRONMENTS = ("dev", "prod")
 _WHOLE_DAY = "전체"
+_NOTICE: dict[str, Any] = {"notice": True}
 
 
 def _now_seoul() -> datetime:
@@ -259,6 +260,13 @@ async def _interpret(run: Run, corner: Corner) -> dict[str, Any] | None:
             corner.raw_text,
             corner.source_english,
         )
+        if result.get("isMenu") is False:
+            logger.info(
+                "corner notice date=%s slot=%s text=%s",
+                corner.date, corner.slot, corner.raw_text[:80],
+            )
+            run.interpretations[key] = _NOTICE
+            return _NOTICE
         names = [name for name in result.get("menuNames", []) if isinstance(name, str)]
         main_menus = [
             {"nameKo": main["nameKo"], "nameEn": main["nameEn"]}
@@ -309,6 +317,7 @@ async def publish_slot(
         return
 
     items: list[dict[str, Any]] = []
+    menu_corners: list[Corner] = []
     for index, corner in enumerate(corners):
         if index in mapped:
             item: dict[str, Any] | None = {
@@ -319,6 +328,11 @@ async def publish_slot(
         if item is None:
             logger.warning("slot skipped %s reason=interpretation_failed", log_key)
             return
+        if item is _NOTICE:
+            # A notice is not a meal; it is never PUT and never alerted as missing.
+            run.covered.add((date, time_slot, corner.slot, environment))
+            continue
+        menu_corners.append(corner)
         run.menus[date][corner.slot] = list(item["menuNames"])
         if item["mainMenus"]:
             run.main_menus[date][corner.slot] = list(item["mainMenus"])
@@ -329,6 +343,12 @@ async def publish_slot(
         unique.setdefault(_signature(item["menuNames"]), item)
     items = list(unique.values())
     if not items:
+        if len(menu_corners) < len(corners):
+            logger.info("slot skipped %s reason=only_notices", log_key)
+        return
+    if fill and len(menu_corners) < len(corners) and len(mapped) == len(menu_corners) == len(meals):
+        run.covered.update((date, time_slot, corner.slot, environment) for corner in menu_corners)
+        logger.info("slot unchanged %s corners=%d", log_key, len(menu_corners))
         return
     if run.request["dry_run"]:
         run.planned.append(
